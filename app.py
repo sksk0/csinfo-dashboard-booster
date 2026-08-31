@@ -9,6 +9,7 @@ import glob
 import time
 import uuid
 import base64
+import copy
 import streamlit.components.v1 as components
 
 # -------------------------------------------------------------
@@ -25,7 +26,6 @@ STORAGE_DIR = "./saved_projects"
 os.makedirs(STORAGE_DIR, exist_ok=True)
 USERS_FILE = os.path.join(STORAGE_DIR, "users_db.json")
 
-# Initialize default users with 'allowed_projects' array
 if not os.path.exists(USERS_FILE):
     default_users = {
         "admin": {"password": "admin", "role": "Admin", "allowed_projects": ["ALL"]},
@@ -35,16 +35,13 @@ if not os.path.exists(USERS_FILE):
         json.dump(default_users, f, indent=4)
 
 def load_users():
-    with open(USERS_FILE, "r") as f:
-        return json.load(f)
+    with open(USERS_FILE, "r") as f: return json.load(f)
 
 def save_users(db):
-    with open(USERS_FILE, "w") as f:
-        json.dump(db, f, indent=4)
+    with open(USERS_FILE, "w") as f: json.dump(db, f, indent=4)
 
 USERS_DB = load_users()
-
-DASHBOARD_BROWSER_STATE_KEY = "cs_info_education_bi_dashboard_state_v2"
+DASHBOARD_BROWSER_STATE_KEY = "cs_info_education_bi_dashboard_state_v3"
 
 COLOR_PALETTES = {
     "Classic Excel": ["#4472C4", "#ED7D31", "#A5A5A5", "#FFC000", "#5B9BD5", "#70AD47", "#264478", "#9E480E"],
@@ -63,6 +60,21 @@ THEMES = {
     "Charcoal Dark": { "bg_app": "#0f172a", "bg_sidebar": "#1e293b", "bg_card": "#1e293b", "text_main": "#f8fafc", "text_sub": "#94a3b8", "border": "#334155", "header_grad": "linear-gradient(135deg, #1e293b 0%, #334155 100%)", "chart_colors": ["#38bdf8", "#818cf8", "#c084fc", "#f472b6", "#4ade80"], "plotly_template": "plotly_dark" }
 }
 
+def format_kpi_value(val, fmt="Standard"):
+    if pd.isna(val): return "0"
+    try:
+        val = float(val)
+        if fmt == "Compact":
+            if val >= 1e9: return f"{val/1e9:,.2f}B"
+            elif val >= 1e6: return f"{val/1e6:,.2f}M"
+            elif val >= 1e3: return f"{val/1e3:,.2f}K"
+            else: return f"{val:,.0f}"
+        elif fmt == "Currency ($)": return f"${val:,.2f}"
+        elif fmt == "Currency (₹)": return f"₹{val:,.2f}"
+        elif fmt == "Percentage": return f"{val:,.2f}%"
+        else: return f"{val:,.2f}" if val % 1 != 0 else f"{val:,.0f}"
+    except: return str(val)
+
 # Session State Initialization
 if "logged_in" not in st.session_state: st.session_state.logged_in = False
 if "username" not in st.session_state: st.session_state.username = ""
@@ -75,12 +87,23 @@ if "table_positions" not in st.session_state: st.session_state.table_positions =
 if "dashboard_elements" not in st.session_state: st.session_state.dashboard_elements = []
 if "dashboard_slicers" not in st.session_state: st.session_state.dashboard_slicers = []
 if "dashboard_initialized" not in st.session_state: st.session_state.dashboard_initialized = False
-
 if "dashboard_pages" not in st.session_state: st.session_state.dashboard_pages = ["Page 1"]
 if "current_page" not in st.session_state: st.session_state.current_page = "Page 1"
 
+# Undo / Redo Stacks
+if "undo_stack" not in st.session_state: st.session_state.undo_stack = []
+if "redo_stack" not in st.session_state: st.session_state.redo_stack = []
+
+def snapshot_state():
+    state_snap = {
+        "elements": copy.deepcopy(st.session_state.dashboard_elements),
+        "slicers": copy.deepcopy(st.session_state.dashboard_slicers)
+    }
+    st.session_state.undo_stack.append(state_snap)
+    st.session_state.redo_stack.clear()
+
 # -------------------------------------------------------------
-# 2. AUTO-LOGIN CHECK (PREVENTS LOGOUT ON BROWSER REFRESH)
+# 2. AUTO-LOGIN CHECK
 # -------------------------------------------------------------
 if not st.session_state.logged_in:
     auth_token = st.query_params.get("auth")
@@ -92,11 +115,10 @@ if not st.session_state.logged_in:
                 st.session_state.logged_in = True
                 st.session_state.username = q_user
                 st.session_state.role = USERS_DB[q_user]["role"]
-        except Exception:
-            pass
+        except: pass
 
 # -------------------------------------------------------------
-# 3. LOGIN SCREEN (Intercepts unauthorized users)
+# 3. LOGIN SCREEN
 # -------------------------------------------------------------
 if not st.session_state.logged_in:
     st.markdown("<br><br><br>", unsafe_allow_html=True)
@@ -113,20 +135,15 @@ if not st.session_state.logged_in:
             login_user = st.text_input("Username")
             login_pwd = st.text_input("Password", type="password")
             submit_login = st.form_submit_button("Secure Login", type="primary", use_container_width=True)
-            
             if submit_login:
                 if login_user in USERS_DB and USERS_DB[login_user]["password"] == login_pwd:
                     st.session_state.logged_in = True
                     st.session_state.username = login_user
                     st.session_state.role = USERS_DB[login_user]["role"]
-                    
-                    # Encode credentials into URL so browser refresh keeps user logged in
-                    auth_str = f"{login_user}:{login_pwd}"
-                    b64_auth = base64.b64encode(auth_str.encode()).decode()
+                    b64_auth = base64.b64encode(f"{login_user}:{login_pwd}".encode()).decode()
                     st.query_params["auth"] = b64_auth
                     st.rerun()
-                else:
-                    st.error("❌ Invalid Username or Password")
+                else: st.error("❌ Invalid Username or Password")
     st.stop()
 
 # -------------------------------------------------------------
@@ -135,7 +152,6 @@ if not st.session_state.logged_in:
 with st.sidebar:
     st.image("https://cdn-icons-png.flaticon.com/512/9908/9908332.png", width=36)
     st.title("Dashboard Booster")
-    
     st.markdown(f"""
     <div style="padding:10px; background:#f1f5f9; border-radius:6px; margin-bottom:15px; border: 1px solid #e2e8f0;">
         <span style="font-size:12px; color:#64748b;">Logged in as:</span><br>
@@ -143,60 +159,47 @@ with st.sidebar:
         <span style="background:#2563eb; color:white; padding:2px 6px; border-radius:4px; font-size:10px; margin-left:5px;">{st.session_state.role}</span>
     </div>
     """, unsafe_allow_html=True)
-    
     if st.button("🚪 Logout", use_container_width=True):
         st.session_state.clear()
-        st.query_params.clear() # Completely remove URL token on logout
+        st.query_params.clear()
         st.rerun()
-
     st.divider()
 
-    # ACCESS MANAGEMENT (Admins Only)
     if st.session_state.role == "Admin":
         with st.expander("🔐 Manage User Access & Sharing"):
-            st.markdown("##### Create / Edit User Access")
-            
             avail_projects = [f.replace(".json", "") for f in os.listdir(STORAGE_DIR) if f.endswith(".json")]
-            
             with st.form("add_user_form"):
                 n_user = st.text_input("Username")
                 n_pwd = st.text_input("Password", type="password")
                 n_role = st.selectbox("Assign Role", ["Viewer", "Admin"])
                 n_projects = st.multiselect("Allowed Projects (for Viewers)", ["ALL"] + avail_projects, default=["ALL"])
-                
                 col_s1, col_s2 = st.columns(2)
-                with col_s1:
-                    save_btn = st.form_submit_button("💾 Save User", use_container_width=True)
-                with col_s2:
-                    del_btn = st.form_submit_button("🗑️ Delete", use_container_width=True)
+                with col_s1: save_btn = st.form_submit_button("💾 Save User", use_container_width=True)
+                with col_s2: del_btn = st.form_submit_button("🗑️ Delete", use_container_width=True)
                 
                 if save_btn:
                     if n_user and n_pwd:
                         USERS_DB[n_user] = {"password": n_pwd, "role": n_role, "allowed_projects": n_projects}
                         save_users(USERS_DB)
                         st.success(f"Access granted for '{n_user}'.")
-                    else:
-                        st.error("Fields cannot be empty.")
+                    else: st.error("Fields cannot be empty.")
                 elif del_btn:
                     if n_user in USERS_DB and n_user != "admin":
                         del USERS_DB[n_user]
                         save_users(USERS_DB)
                         st.success(f"User '{n_user}' deleted.")
-                    elif n_user == "admin":
-                        st.error("Cannot delete default admin.")
-                    else:
-                        st.error("User does not exist.")
-            
+                    elif n_user == "admin": st.error("Cannot delete default admin.")
+                    else: st.error("User does not exist.")
             st.markdown("##### Authorized Users")
             for u, details in USERS_DB.items():
                 p_list = details.get('allowed_projects', ['ALL'])
                 st.caption(f"👤 **{u}** ({details['role']}) ➔ Projects: {', '.join(p_list)}")
         st.divider()
 
-    if st.session_state.role == "Admin":
-        col_r1, col_r2 = st.columns(2)
+        st.markdown("##### Workspace Controls")
+        col_r1, col_r2, col_r3 = st.columns(3)
         with col_r1:
-            if st.button("🔄 Refresh Data", use_container_width=True):
+            if st.button("🔄 Ref", use_container_width=True, help="Refresh Model"):
                 st.session_state.page_refresh_progress = 10
                 st.session_state.page_refresh_status = "Refreshing data..."
                 st.cache_data.clear()
@@ -215,14 +218,21 @@ with st.sidebar:
                 st.rerun()
 
         with col_r2:
-            if st.button("🧹 Reset All", use_container_width=True):
-                keys_to_keep = ["logged_in", "username", "role"]
-                saved_state = {k: st.session_state[k] for k in keys_to_keep}
-                st.session_state.clear()
-                for k, v in saved_state.items(): st.session_state[k] = v
-                if "reset_dashboard_ui" not in st.query_params:
-                    st.query_params["reset_dashboard_ui"] = "1"
+            if st.button("↩️ Undo", use_container_width=True, disabled=not st.session_state.undo_stack):
+                st.session_state.redo_stack.append({ "elements": copy.deepcopy(st.session_state.dashboard_elements), "slicers": copy.deepcopy(st.session_state.dashboard_slicers) })
+                prev = st.session_state.undo_stack.pop()
+                st.session_state.dashboard_elements = prev["elements"]
+                st.session_state.dashboard_slicers = prev["slicers"]
                 st.rerun()
+
+        with col_r3:
+            if st.button("↪️ Redo", use_container_width=True, disabled=not st.session_state.redo_stack):
+                st.session_state.undo_stack.append({ "elements": copy.deepcopy(st.session_state.dashboard_elements), "slicers": copy.deepcopy(st.session_state.dashboard_slicers) })
+                nxt = st.session_state.redo_stack.pop()
+                st.session_state.dashboard_elements = nxt["elements"]
+                st.session_state.dashboard_slicers = nxt["slicers"]
+                st.rerun()
+
         st.divider()
 
     st.subheader("🎨 Custom Theme")
@@ -236,13 +246,10 @@ with st.sidebar:
     st.divider()
 
     st.subheader("💾 Project Manager")
-    
     all_saved_projects = [f.replace(".json", "") for f in os.listdir(STORAGE_DIR) if f.endswith(".json")]
-    
     if st.session_state.role != "Admin":
         user_allowed = USERS_DB.get(st.session_state.username, {}).get("allowed_projects", ["ALL"])
-        if "ALL" not in user_allowed:
-            all_saved_projects = [p for p in all_saved_projects if p in user_allowed]
+        if "ALL" not in user_allowed: all_saved_projects = [p for p in all_saved_projects if p in user_allowed]
             
     if not all_saved_projects and st.session_state.role != "Admin":
         st.info("No projects have been shared with you yet.")
@@ -263,6 +270,8 @@ with st.sidebar:
                 st.session_state.dashboard_slicers = meta.get("dashboard_slicers", [])
                 st.session_state.dashboard_pages = meta.get("dashboard_pages", ["Page 1"])
                 st.session_state.current_page = meta.get("current_page", "Page 1")
+                st.session_state.undo_stack.clear()
+                st.session_state.redo_stack.clear()
                 st.session_state.dashboard_initialized = True
                 st.session_state["active_project_name"] = load_choice
                 
@@ -284,7 +293,6 @@ with st.sidebar:
                     st.session_state.final_model = merged
                 elif st.session_state.transformed_tables:
                     st.session_state.final_model = list(st.session_state.transformed_tables.values())[0]
-                    
                 st.success(f"✓ Loaded project '{load_choice}'!")
                 st.rerun()
 
@@ -292,7 +300,6 @@ with st.sidebar:
             if st.session_state.role == "Admin" and st.button("🗑️ Delete", type="primary", use_container_width=True):
                 json_path = os.path.join(STORAGE_DIR, f"{load_choice}.json")
                 if os.path.exists(json_path): os.remove(json_path)
-                
                 csv_files = glob.glob(os.path.join(STORAGE_DIR, f"{load_choice}__*.csv"))
                 for f in csv_files: os.remove(f)
                 
@@ -302,7 +309,6 @@ with st.sidebar:
                     st.session_state.clear()
                     for k, v in saved_state.items(): st.session_state[k] = v
                     st.query_params["reset_dashboard_ui"] = "1"
-                
                 st.success(f"Deleted '{load_choice}'!")
                 time.sleep(1)
                 st.rerun()
@@ -313,16 +319,32 @@ with st.sidebar:
 st.markdown(f"""
 <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+    
     html, body, [class*="css"], .stApp {{ font-family: 'Inter', sans-serif !important; background-color: {cfg['bg_app']} !important; color: {cfg['text_main']} !important; }}
     h1, h2, h3, h4, h5, h6, p, label, .stMarkdown, .stCaption {{ color: {cfg['text_main']} !important; }}
+    
     section[data-testid="stSidebar"] {{ background-color: {cfg['bg_sidebar']} !important; border-right: 1px solid {cfg['border']} !important; }}
     section[data-testid="stSidebar"] * {{ color: {cfg['text_main']} !important; }}
+    
     .header-box {{ background: {cfg['header_grad']} !important; padding: 20px 24px; border-radius: 10px; color: #ffffff !important; margin-bottom: 20px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1); }}
     .header-box * {{ color: #ffffff !important; }}
+    
     button[data-baseweb="tab"] {{ color: {cfg['text_sub']} !important; background-color: transparent !important; }}
     button[data-baseweb="tab"][aria-selected="true"] {{ color: {cfg['text_main']} !important; font-weight: 700 !important; border-bottom: 2px solid {cfg['chart_colors'][0]} !important; }}
-    div[data-baseweb="select"] > div, div[data-baseweb="input"] > div, input, textarea {{ background-color: {cfg['bg_card']} !important; color: {cfg['text_main']} !important; border-color: {cfg['border']} !important; }}
-    div[data-baseweb="popover"] > div, ul[role="listbox"], ul[role="listbox"] li {{ background-color: {cfg['bg_card']} !important; color: {cfg['text_main']} !important; }}
+    
+    /* Global Theme Overrides for Inputs, Selects, Textareas */
+    div[data-baseweb="select"] > div, div[data-baseweb="input"], div[data-baseweb="input"] > div, input, textarea {{ background-color: {cfg['bg_card']} !important; color: {cfg['text_main']} !important; border-color: {cfg['border']} !important; }}
+    
+    /* Popovers, Dropdowns, Tags */
+    div[data-baseweb="popover"] > div, ul[role="listbox"], ul[role="listbox"] li, div[data-baseweb="tag"] {{ background-color: {cfg['bg_card']} !important; color: {cfg['text_main']} !important; }}
+    
+    /* Buttons */
+    .stButton > button {{ background-color: {cfg['bg_card']} !important; color: {cfg['text_main']} !important; border: 1px solid {cfg['border']} !important; }}
+    .stButton > button:hover {{ border-color: {cfg['chart_colors'][0]} !important; color: {cfg['chart_colors'][0]} !important; }}
+    
+    /* Tables & DataFrames */
+    .stDataFrame, .stTable, [data-testid="stDataFrame"] * {{ background-color: {cfg['bg_card']} !important; color: {cfg['text_main']} !important; }}
+    .stDataFrame [data-testid="stTable"] th, .stDataFrame [data-testid="stTable"] td {{ border-color: {cfg['border']} !important; }}
 </style>
 """, unsafe_allow_html=True)
 
@@ -349,11 +371,8 @@ if st.session_state.page_refresh_progress < 100:
     </div>
     """, unsafe_allow_html=True)
 
-# TABS ROUTING BASED ON ROLE
 if st.session_state.role == "Admin":
-    tab_etl, tab_model, tab_report, tab_dashboard = st.tabs([
-        "🧹 ETL (Get Data & Cleaning)", "🔗 Data Model (Diagram View)", "📄 Report (Tabular Matrix)", "📊 Dashboard (Interactive Canvas)"
-    ])
+    tab_etl, tab_model, tab_report, tab_dashboard = st.tabs(["🧹 ETL (Get Data & Cleaning)", "🔗 Data Model (Diagram View)", "📄 Report (Tabular Matrix)", "📊 Dashboard (Interactive Canvas)"])
 else:
     tab_report, tab_dashboard = st.tabs(["📄 Report (Tabular Matrix)", "📊 Dashboard (Interactive Canvas)"])
 
@@ -455,7 +474,6 @@ if st.session_state.role == "Admin":
             table_to_clean = st.selectbox("Select Active Table to Transform", list(st.session_state.transformed_tables.keys()))
             df_target = st.session_state.transformed_tables[table_to_clean]
 
-            # DELETE TABLE BUTTON
             if st.button(f"🗑️ Delete '{table_to_clean}' Table", type="secondary"):
                 del st.session_state.transformed_tables[table_to_clean]
                 st.session_state.relationships = [r for r in st.session_state.relationships if r["left_table"] != table_to_clean and r["right_table"] != table_to_clean]
@@ -535,8 +553,7 @@ if st.session_state.role == "Admin":
                             df_target[new_col_name] = (df_target[num_c] / df_target[den_c].replace(0, pd.NA)) * 100
                             st.session_state.transformed_tables[table_to_clean] = df_target
                             st.rerun()
-                    else:
-                        st.caption("Need at least 2 numeric columns.")
+                    else: st.caption("Need at least 2 numeric columns.")
 
                 elif calc_type == "Constant Multiplier":
                     if num_fields:
@@ -546,8 +563,7 @@ if st.session_state.role == "Admin":
                             df_target[new_col_name] = df_target[c_f1] * const_val
                             st.session_state.transformed_tables[table_to_clean] = df_target
                             st.rerun()
-                    else:
-                        st.caption("No numeric columns found.")
+                    else: st.caption("No numeric columns found.")
 
                 elif calc_type == "Combine Text (&)":
                     t_f1 = st.selectbox("Text Field 1", all_cols_etl, key="ct_f1")
@@ -574,23 +590,18 @@ if st.session_state.role == "Admin":
                     if st.button("➕ Extract Date Part", use_container_width=True):
                         try:
                             temp_dates = pd.to_datetime(df_target[d_col], errors="coerce")
-                            if d_op == "Month Name":
-                                df_target[new_col_name] = temp_dates.dt.month_name()
-                            elif d_op == "Month Number":
-                                df_target[new_col_name] = temp_dates.dt.month
-                            elif d_op == "Week Number":
-                                df_target[new_col_name] = temp_dates.dt.isocalendar().week
+                            if d_op == "Month Name": df_target[new_col_name] = temp_dates.dt.month_name()
+                            elif d_op == "Month Number": df_target[new_col_name] = temp_dates.dt.month
+                            elif d_op == "Week Number": df_target[new_col_name] = temp_dates.dt.isocalendar().week
                             elif d_op == "Financial Year (Apr-Mar)":
                                 fy_mask = temp_dates.notna()
                                 fy_start = temp_dates.dt.year.where(temp_dates.dt.month >= 4, temp_dates.dt.year - 1)
                                 fy_end = fy_start + 1
                                 df_target[new_col_name] = pd.NA
                                 df_target.loc[fy_mask, new_col_name] = "FY " + fy_start[fy_mask].astype(int).astype(str) + "-" + fy_end[fy_mask].astype(int).astype(str).str.slice(2, 4)
-                            
                             st.session_state.transformed_tables[table_to_clean] = df_target
                             st.rerun()
-                        except Exception as e:
-                            st.error(f"Error parsing dates: {e}")
+                        except Exception as e: st.error(f"Error parsing dates: {e}")
 
             st.dataframe(df_target.head(10), use_container_width=True)
 
@@ -778,7 +789,7 @@ with tab_dashboard:
                         time.sleep(0.3)
                         st.rerun()
 
-        # Page Navigation with Delete Feature
+        # Page Navigation
         st.markdown("### 📑 Dashboards")
         pg_cols = st.columns(len(st.session_state.dashboard_pages) + (1 if st.session_state.role == "Admin" else 0))
         for i, pg in enumerate(st.session_state.dashboard_pages):
@@ -796,10 +807,21 @@ with tab_dashboard:
                             st.session_state.dashboard_pages.append(new_page_name)
                             st.session_state.current_page = new_page_name
                             st.rerun()
-                    
                     st.divider()
                     
-                    # DELETE PAGE LOGIC
+                    rename_page_to = st.text_input("Rename Current Page", value=st.session_state.current_page)
+                    if st.button("✏️ Rename", use_container_width=True):
+                        if rename_page_to and rename_page_to != st.session_state.current_page:
+                            idx = st.session_state.dashboard_pages.index(st.session_state.current_page)
+                            st.session_state.dashboard_pages[idx] = rename_page_to
+                            for el in st.session_state.dashboard_elements:
+                                if el.get("page") == st.session_state.current_page: el["page"] = rename_page_to
+                            for sl in st.session_state.dashboard_slicers:
+                                if sl.get("page") == st.session_state.current_page: sl["page"] = rename_page_to
+                            st.session_state.current_page = rename_page_to
+                            st.rerun()
+                    st.divider()
+                    
                     if len(st.session_state.dashboard_pages) > 1:
                         if st.button(f"🗑️ Delete '{st.session_state.current_page}'", type="primary", use_container_width=True):
                             st.session_state.dashboard_elements = [el for el in st.session_state.dashboard_elements if el.get("page") != st.session_state.current_page]
@@ -811,7 +833,7 @@ with tab_dashboard:
         # Default Elements Initialization
         if not st.session_state.dashboard_initialized and not st.session_state.dashboard_elements and cat_cols and num_cols:
             st.session_state.dashboard_elements = [
-                {"id": "kpi_1", "type": "kpi", "page": "Page 1", "title": f"Total {num_cols[0]}", "metric": num_cols[0], "agg": "Sum", "x": 0, "y": 0, "w": 4, "h": 2, "view_mode": "chart"},
+                {"id": "kpi_1", "type": "kpi", "page": "Page 1", "title": f"Total {num_cols[0]}", "metric": num_cols[0], "agg": "Sum", "x": 0, "y": 0, "w": 4, "h": 2, "view_mode": "chart", "kpi_icon": "📊", "kpi_color": cfg["chart_colors"][0], "kpi_format": "Standard"},
                 {"id": "chart_1", "type": "chart", "page": "Page 1", "chart_type": "Horizontal Bar", "x_col": cat_cols[0], "y_col": num_cols[0], "title": f"Top {cat_cols[0]} by {num_cols[0]}", "x": 0, "y": 2, "w": 6, "h": 6, "top_n": 10, "view_mode": "chart", "show_data_labels": True, "label_format": "Value", "palette_choice": "Classic Excel", "legend_pos": "Right", "show_grid": True, "sort_order": "Descending (High to Low)", "group_col": "None"}
             ]
             st.session_state.dashboard_initialized = True
@@ -847,6 +869,7 @@ with tab_dashboard:
 
                     if dashboard_mode == "🛠️ Edit / Design Mode" and st.session_state.role == "Admin":
                         if st.button(f"🗑️ Remove: {sc_col}", key=f"del_sl_{sc_id}"):
+                            snapshot_state()
                             st.session_state.dashboard_slicers = [item for item in st.session_state.dashboard_slicers if item['id'] != sc_id]
                             st.rerun()
             st.divider()
@@ -880,7 +903,7 @@ with tab_dashboard:
                                     
                                     if el["type"] == "chart":
                                         gallery_opts = [
-                                            "Combo (Bar + Line)", "Horizontal Bar", "Vertical Bar", "Donut Pie", "Standard Pie",
+                                            "Dual Axis Combo", "Horizontal Bar", "Vertical Bar", "Donut Pie", "Standard Pie",
                                             "Line Trend", "Area Trend", "Spline Smooth Curve", "Treemap", "Sunburst", "Funnel Chart"
                                         ]
                                         c_idx = gallery_opts.index(el["chart_type"]) if el["chart_type"] in gallery_opts else 1
@@ -894,10 +917,20 @@ with tab_dashboard:
                                             y_idx = num_cols.index(el["y_col"]) if el["y_col"] in num_cols else 0
                                             new_props["y_col"] = st.selectbox("Primary Metric (Y)", num_cols, index=y_idx)
                                             
-                                        if new_props["chart_type"] == "Combo (Bar + Line)":
+                                        if new_props["chart_type"] == "Dual Axis Combo":
                                             y2_idx = num_cols.index(el.get("y2_col", num_cols[0])) if el.get("y2_col") in num_cols else 0
                                             new_props["y2_col"] = st.selectbox("Secondary Metric (Line Y2)", num_cols, index=y2_idx)
                                             new_props["group_col"] = "None"
+                                            
+                                            c_type1, c_type2 = st.columns(2)
+                                            with c_type1:
+                                                t1_opts = ["Bar", "Line", "Area"]
+                                                t1_idx = t1_opts.index(el.get("primary_type", "Bar")) if el.get("primary_type", "Bar") in t1_opts else 0
+                                                new_props["primary_type"] = st.selectbox("Primary Chart Type", t1_opts, index=t1_idx)
+                                            with c_type2:
+                                                t2_opts = ["Bar", "Line", "Area"]
+                                                t2_idx = t2_opts.index(el.get("secondary_type", "Line")) if el.get("secondary_type", "Line") in t2_opts else 1
+                                                new_props["secondary_type"] = st.selectbox("Secondary Chart Type", t2_opts, index=t2_idx)
                                         else:
                                             group_opts = ["None"] + cat_cols
                                             cur_group = el.get("group_col", "None")
@@ -934,7 +967,7 @@ with tab_dashboard:
                                             new_props["top_n"] = st.number_input("Top N Items", min_value=1, max_value=100, value=el.get("top_n", 10), step=1)
                                             if "Donut" in el["chart_type"]: new_props["donut_hole"] = st.slider("Donut Hole %", 10, 80, value=el.get("donut_hole", 55))
 
-                                    else:
+                                    elif el["type"] == "kpi":
                                         c1, c2 = st.columns(2)
                                         with c1:
                                             agg_opts = ["Sum", "Average", "Count", "Distinct Count", "Min", "Max"]
@@ -943,9 +976,29 @@ with tab_dashboard:
                                         with c2:
                                             m_idx = all_cols.index(el.get("metric")) if el.get("metric") in all_cols else 0
                                             new_props["metric"] = st.selectbox("Metric Column", all_cols, index=m_idx)
+                                            
+                                        st.markdown("<hr style='margin: 10px 0;'>", unsafe_allow_html=True)
+                                        k_tab1, k_tab2 = st.tabs(["🎨 Style & Icon", "🔢 Value Format"])
+                                        with k_tab1:
+                                            col_k1, col_k2 = st.columns(2)
+                                            with col_k1:
+                                                uploaded_icon = st.file_uploader("Upload Custom Icon (PNG/JPG)", type=['png', 'jpg', 'jpeg'], key=f"up_{e_id}")
+                                                if uploaded_icon:
+                                                    b64_img = base64.b64encode(uploaded_icon.read()).decode()
+                                                    img_mime = "image/png" if uploaded_icon.name.endswith('png') else "image/jpeg"
+                                                    new_props["kpi_icon"] = f"data:{img_mime};base64,{b64_img}"
+                                                else:
+                                                    new_props["kpi_icon"] = st.text_input("Or Emoji / Image URL", el.get("kpi_icon", "📊"))
+                                            with col_k2:
+                                                new_props["kpi_color"] = st.color_picker("Icon/Text Color", el.get("kpi_color", cfg["chart_colors"][0]))
+                                        with k_tab2:
+                                            fmt_opts = ["Standard", "Compact", "Currency ($)", "Currency (₹)", "Percentage"]
+                                            f_idx = fmt_opts.index(el.get("kpi_format", "Standard")) if el.get("kpi_format", "Standard") in fmt_opts else 0
+                                            new_props["kpi_format"] = st.selectbox("Number Format", fmt_opts, index=f_idx)
 
                                     st.markdown("<br>", unsafe_allow_html=True)
                                     if st.form_submit_button("🔄 Apply & Render Changes", type="primary", use_container_width=True):
+                                        snapshot_state()
                                         for m_el in st.session_state.dashboard_elements:
                                             if m_el["id"] == e_id:
                                                 m_el["title"] = new_title
@@ -953,6 +1006,7 @@ with tab_dashboard:
                                         st.rerun()
 
                                 if st.button("🗑️ Delete Visual", key=f"del_mod_{e_id}", use_container_width=True):
+                                    snapshot_state()
                                     st.session_state.dashboard_elements = [item for item in st.session_state.dashboard_elements if item['id'] != e_id]
                                     st.rerun()
                     else: st.info("No elements on canvas.")
@@ -962,16 +1016,18 @@ with tab_dashboard:
                     st.divider()
                     
                     if obj_type == "📊 Graph":
-                        gt = st.selectbox("Chart Type", ["Combo (Bar + Line)", "Horizontal Bar", "Vertical Bar", "Donut Pie", "Standard Pie", "Line Trend", "Area Trend", "Spline Smooth Curve", "Treemap", "Sunburst", "Funnel Chart"], key="ag_t")
+                        gt = st.selectbox("Chart Type", ["Dual Axis Combo", "Horizontal Bar", "Vertical Bar", "Donut Pie", "Standard Pie", "Line Trend", "Area Trend", "Spline Smooth Curve", "Treemap", "Sunburst", "Funnel Chart"], key="ag_t")
                         gx = st.selectbox("Primary Access (X)", cat_cols, key="ag_x")
-                        g_group = st.selectbox("Secondary Access (Group/Color)", ["None"] + cat_cols, key="ag_group") if gt != "Combo (Bar + Line)" else "None"
+                        g_group = st.selectbox("Secondary Access (Group/Color)", ["None"] + cat_cols, key="ag_group") if gt != "Dual Axis Combo" else "None"
                         gy = st.selectbox("Primary Metric (Y)", num_cols, key="ag_y")
-                        gy2 = st.selectbox("Secondary Metric (Line Y2)", num_cols, key="ag_y2") if gt == "Combo (Bar + Line)" else None
+                        gy2 = st.selectbox("Secondary Metric (Line Y2)", num_cols, key="ag_y2") if gt == "Dual Axis Combo" else None
                         
                         if st.button("➕ Insert Graph", type="primary", use_container_width=True):
+                            snapshot_state()
                             st.session_state.dashboard_elements.append({
                                 "id": str(uuid.uuid4())[:8], "page": st.session_state.current_page, "type": "chart", 
                                 "chart_type": gt, "x_col": gx, "y_col": gy, "y2_col": gy2, "group_col": g_group,
+                                "primary_type": "Bar", "secondary_type": "Line",
                                 "title": f"{gt}: {gy} by {gx}", "x": 0, "y": 0, "w": 6, "h": 6, "top_n": 10, "view_mode": "chart",
                                 "show_data_labels": True, "label_format": "Value" if "Pie" not in gt else "Percentage",
                                 "palette_choice": "Classic Excel", "legend_pos": "Right", "show_grid": True, "sort_order": "Descending (High to Low)",
@@ -984,9 +1040,11 @@ with tab_dashboard:
                         ka = st.selectbox("Aggregation", ["Sum", "Average", "Count", "Distinct Count", "Min", "Max"], key="ak_a")
                         kt = st.text_input("Title", f"{ka} of {km}", key="ak_t")
                         if st.button("➕ Insert KPI Card", type="primary", use_container_width=True):
+                            snapshot_state()
                             st.session_state.dashboard_elements.append({
                                 "id": str(uuid.uuid4())[:8], "page": st.session_state.current_page, "type": "kpi", 
-                                "title": kt, "metric": km, "agg": ka, "x": 0, "y": 0, "w": 4, "h": 2, "view_mode": "chart"
+                                "title": kt, "metric": km, "agg": ka, "x": 0, "y": 0, "w": 4, "h": 2, "view_mode": "chart",
+                                "kpi_icon": "📊", "kpi_color": cfg["chart_colors"][0], "kpi_format": "Standard"
                             })
                             st.rerun()
                             
@@ -996,6 +1054,7 @@ with tab_dashboard:
                         if st.button("➕ Insert Filter", type="primary", use_container_width=True):
                             exists = any(sc.get("col") == sl_col and sc.get("page") == st.session_state.current_page for sc in st.session_state.dashboard_slicers)
                             if not exists:
+                                snapshot_state()
                                 st.session_state.dashboard_slicers.append({ "id": str(uuid.uuid4())[:8], "page": st.session_state.current_page, "col": sl_col, "type": sl_type })
                                 st.rerun()
 
@@ -1019,15 +1078,15 @@ with tab_dashboard:
                         elif agg_type == "Distinct Count": val = filtered_df[metric_col].nunique(dropna=True)
                         elif agg_type == "Min": val = pd.to_numeric(filtered_df[metric_col], errors='coerce').min()
                         else: val = pd.to_numeric(filtered_df[metric_col], errors='coerce').max()
-                    if pd.isna(val): val = 0
-                    val_str = f"{val:,.2f}" if isinstance(val, float) else f"{val:,}"
                     
+                    val_str = format_kpi_value(val, elem.get("kpi_format", "Standard"))
                     kpi_csv = f"Metric,{elem['metric']}%0AAggregation,{elem['agg']}%0AValue,{val}%0A"
 
                     grid_items.append({
                         "id": e_id, "type": "kpi", "x": elem.get("x", 0), "y": elem.get("y", 0),
                         "w": elem.get("w", 4), "h": elem.get("h", 2),
                         "title": elem["title"], "value": val_str, "sub": f"{elem['agg']} Metric",
+                        "kpi_icon": elem.get("kpi_icon", "📊"), "kpi_color": elem.get("kpi_color", cfg["chart_colors"][0]),
                         "csv_data": kpi_csv, "view_mode": e_vmode
                     })
 
@@ -1046,25 +1105,29 @@ with tab_dashboard:
                         clean_filtered = filtered_df.copy()
                         clean_filtered[yc] = pd.to_numeric(clean_filtered[yc], errors='coerce').fillna(0)
                         
-                        if ct == "Combo (Bar + Line)":
+                        if ct == "Dual Axis Combo":
                             y2c = elem.get("y2_col", num_cols[0])
                             if y2c in clean_filtered: clean_filtered[y2c] = pd.to_numeric(clean_filtered[y2c], errors='coerce').fillna(0)
                             
-                            sub_df = clean_filtered.groupby(xc, as_index=False)[[yc, y2c]].sum()
+                            metrics_to_sum = [yc]
+                            if y2c != yc and y2c in clean_filtered.columns:
+                                metrics_to_sum.append(y2c)
+                            
+                            sub_df = clean_filtered.groupby(xc, as_index=False)[metrics_to_sum].sum()
                             if sort_order == "Descending (High to Low)": sub_df = sub_df.sort_values(by=yc, ascending=False).head(top_n)
                             elif sort_order == "Ascending (Low to High)": sub_df = sub_df.sort_values(by=yc, ascending=True).head(top_n)
                             else: sub_df = sub_df.head(top_n)
                             
                             labels = sub_df[xc].astype(str).tolist()
                             values = sub_df[yc].tolist()
-                            values2 = sub_df[y2c].tolist() if y2c in sub_df else []
+                            values2 = sub_df[y2c].tolist() if y2c in sub_df.columns else values if y2c == yc else []
                             
                             matrix_html = "<table class='matrix-tbl'>"
-                            matrix_html += f"<tr><th>{xc}</th><th>{yc} (Bar)</th><th>{y2c} (Line)</th></tr>"
-                            for _, r in sub_df.iterrows(): matrix_html += f"<tr><td>{r[xc]}</td><td>{r[yc]:,.0f}</td><td>{r.get(y2c, 0):,.0f}</td></tr>"
+                            matrix_html += f"<tr><th>{xc}</th><th>{yc}</th><th>{y2c}</th></tr>"
+                            for _, r in sub_df.iterrows(): matrix_html += f"<tr><td>{r[xc]}</td><td>{r[yc]:,.0f}</td><td>{r.get(y2c, r.get(yc, 0)):,.0f}</td></tr>"
                             matrix_html += "</table>"
                             
-                            chart_csv = f"{xc},{yc},{y2c}%0A" + "%0A".join([f'"{r[xc]}",{r[yc]},{r.get(y2c, 0)}' for _, r in sub_df.iterrows()])
+                            chart_csv = f"{xc},{yc},{y2c}%0A" + "%0A".join([f'"{r[xc]}",{r[yc]},{r.get(y2c, r.get(yc, 0))}' for _, r in sub_df.iterrows()])
 
                         else:
                             if sort_order == "Descending (High to Low)": top_x = clean_filtered.groupby(xc)[yc].sum().sort_values(ascending=False).head(top_n).index
@@ -1073,7 +1136,7 @@ with tab_dashboard:
                                 
                             filtered_top = clean_filtered[clean_filtered[xc].isin(top_x)]
                             
-                            if group_col != "None" and group_col in clean_filtered and "Pie" not in ct and "Treemap" not in ct and "Funnel" not in ct:
+                            if group_col != "None" and group_col != xc and group_col in clean_filtered and "Pie" not in ct and "Treemap" not in ct and "Funnel" not in ct:
                                 sub_df = filtered_top.groupby([xc, group_col], as_index=False)[yc].sum()
                                 grouped_data = {}
                                 pivot_df = sub_df.pivot(index=xc, columns=group_col, values=yc).fillna(0).reindex(top_x)
@@ -1103,6 +1166,7 @@ with tab_dashboard:
                         "w": elem.get("w", 6), "h": elem.get("h", 6), "title": elem["title"],
                         "labels": labels, "values": values, "values2": values2,
                         "y_col": yc, "y2_col": elem.get("y2_col", ""),
+                        "primary_type": elem.get("primary_type", "Bar"), "secondary_type": elem.get("secondary_type", "Line"),
                         "grouped_data": grouped_data, "group_col": group_col,
                         "theme_colors": resolved_colors, "primary_color": elem.get("custom_color", resolved_colors[0]),
                         "legend_pos": elem.get("legend_pos", "Right"), "show_data_labels": elem.get("show_data_labels", True),
@@ -1111,6 +1175,10 @@ with tab_dashboard:
                         "show_grid": elem.get("show_grid", True), "donut_hole": elem.get("donut_hole", 55) / 100.0,
                         "matrix_html": matrix_html, "csv_data": chart_csv, "view_mode": e_vmode
                     })
+
+            safe_proj = st.session_state.get("active_project_name", "default").replace(" ", "_")
+            safe_page = st.session_state.current_page.replace(" ", "_")
+            browser_state_key = f"{DASHBOARD_BROWSER_STATE_KEY}_{safe_proj}_{safe_page}"
 
             gridstack_html = f"""
             <!DOCTYPE html>
@@ -1122,13 +1190,13 @@ with tab_dashboard:
               <script src="https://cdn.plot.ly/plotly-2.24.1.min.js"></script>
               <style>
                 * {{ box-sizing: border-box; font-family: 'Inter', sans-serif; }}
-                body {{ margin: 0; background: transparent; user-select: none; }}
+                body {{ margin: 0; background: transparent; user-select: none; overflow-x: hidden; }}
                 .grid-stack-item-content {{ background: {cfg['bg_card']}; border: { '1.5px dashed #3b82f6' if is_edit else f"1px solid {cfg['border']}" }; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,0.05); padding: 8px; display: flex; flex-direction: column; overflow: hidden; position: relative; }}
-                .card-header {{ display: flex; justify-content: space-between; align-items: center; font-size: 11px; font-weight: 600; color: {cfg['text_sub']}; text-transform: uppercase; margin-bottom: 4px; cursor: {'move' if is_edit else 'default'}; }}
-                .kpi-body {{ display: flex; flex-direction: column; justify-content: center; height: 100%; }}
-                .kpi-val {{ font-size: 24px; font-weight: 700; color: {cfg['text_main']}; }}
-                .kpi-sub {{ font-size: 12px; color: {cfg['chart_colors'][0]}; font-weight: 500; }}
-                .chart-body {{ flex: 1; width: 100%; min-height: 80px; }}
+                .card-header {{ display: flex; justify-content: space-between; align-items: center; font-size: 11px; font-weight: 600; color: {cfg['text_sub']}; text-transform: uppercase; margin-bottom: 4px; cursor: {'move' if is_edit else 'default'}; border-bottom: 1px solid {cfg['border']}; padding-bottom:4px; }}
+                .kpi-body {{ display: flex; flex-direction: row; align-items: center; justify-content: flex-start; height: 100%; padding-left: 10px; }}
+                .kpi-val {{ font-size: 26px; font-weight: 700; }}
+                .kpi-sub {{ font-size: 12px; color: {cfg['text_sub']}; font-weight: 500; }}
+                .chart-body {{ flex: 1; width: 100%; min-height: 80px; margin-top:5px; }}
                 .matrix-container {{ flex: 1; overflow-y: auto; width: 100%; padding: 4px; background: {cfg['bg_card']}; color: {cfg['text_main']}; }}
                 .matrix-tbl {{ width:100%; border-collapse:collapse; font-size:11px; text-align:left; }}
                 .matrix-tbl th {{ border-bottom:1px solid #cbd5e1; padding:4px; }}
@@ -1150,12 +1218,9 @@ with tab_dashboard:
               <script>
                 const items = {json.dumps(grid_items)};
                 const isEdit = {json.dumps(is_edit)};
-                const STORAGE_KEY = {json.dumps(DASHBOARD_BROWSER_STATE_KEY)};
-                const RESET_UI = {json.dumps(st.query_params.get("reset_dashboard_ui") == "1")};
-                let activeContextItem = null;
-
+                const STORAGE_KEY = "{browser_state_key}";
+                
                 function loadBrowserState() {{
-                  if (RESET_UI) {{ try {{ localStorage.removeItem(STORAGE_KEY); }} catch (e) {{}}; return {{}}; }}
                   try {{ return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{{}}"); }} catch (e) {{ return {{}}; }}
                 }}
 
@@ -1178,18 +1243,43 @@ with tab_dashboard:
 
                 items.forEach(item => {{
                   const saved = browserState.items && browserState.items[item.id];
-                  if (saved) {{ item.x = saved.x; item.y = saved.y; item.w = saved.w; item.h = saved.h; }}
                   
                   let content = '';
-                  const iconBar = `<div style="font-size: 11px; opacity: 0.7;">${{isEdit ? '✥ Move' : ''}}</div>`;
+                  const iconBar = `<div style="font-size: 11px; opacity: 0.7; cursor:pointer;">${{isEdit ? '✥ MOVE' : ''}}</div>`;
 
                   if (item.type === 'kpi') {{
-                    content = `<div class="card-header"><span>${{item.title}}</span> ${{iconBar}}</div><div class="kpi-body"><div class="kpi-val">${{item.value}}</div><div class="kpi-sub">${{item.sub}}</div></div>`;
+                    let iconHtml = '';
+                    if (item.kpi_icon && (item.kpi_icon.startsWith('http') || item.kpi_icon.startsWith('data:image'))) {{
+                        iconHtml = `<img src="${{item.kpi_icon}}" style="height:45px; width:45px; object-fit:contain; margin-right:15px;">`;
+                    }} else {{
+                        iconHtml = `<span style="font-size:35px; margin-right:15px; color:${{item.kpi_color}};">${{item.kpi_icon}}</span>`;
+                    }}
+                    
+                    content = `
+                      <div class="card-header"><span>${{item.title}}</span> ${{iconBar}}</div>
+                      <div class="kpi-body">
+                        ${{iconHtml}}
+                        <div style="display:flex; flex-direction:column; justify-content:center;">
+                            <div class="kpi-val" style="color:${{item.kpi_color}};">${{item.value}}</div>
+                            <div class="kpi-sub">${{item.sub}}</div>
+                        </div>
+                      </div>
+                    `;
                   }} else {{
                     content = `<div class="card-header"><span>${{item.title}}</span> ${{iconBar}}</div><div id="plot-${{item.id}}" class="chart-body"></div><div id="matrix-${{item.id}}" class="matrix-container" style="display:none;">${{item.matrix_html}}</div>`;
                   }}
 
-                  const el = grid.addWidget({{ id: item.id, x: item.x, y: item.y, w: item.w, h: item.h, content: content }});
+                  let widgetConfig = {{ id: item.id, w: parseInt(item.w) || 4, h: parseInt(item.h) || 2, content: content }};
+                  if (saved) {{
+                      widgetConfig.x = saved.x;
+                      widgetConfig.y = saved.y;
+                      widgetConfig.w = saved.w;
+                      widgetConfig.h = saved.h;
+                  }} else {{
+                      widgetConfig.autoPosition = true;
+                  }}
+
+                  const el = grid.addWidget(widgetConfig);
 
                   const savedView = browserState.views && browserState.views[item.id];
                   if (savedView === "matrix" && item.type === "chart") {{
@@ -1230,7 +1320,6 @@ with tab_dashboard:
                   }};
                   
                   let palette = item.theme_colors;
-                  let textMode = item.show_data_labels ? 'inside' : 'none';
                   let textInfo = 'none';
                   if (item.show_data_labels) {{
                     if (item.label_format === 'Percentage') textInfo = 'percent';
@@ -1239,11 +1328,30 @@ with tab_dashboard:
                     else if (item.label_format === 'Label + Percentage') textInfo = 'label+percent';
                   }}
 
-                  if (item.chart_type === 'Combo (Bar + Line)') {{
-                    let trace1 = {{ x: item.labels, y: item.values, type: 'bar', name: item.y_col || 'Bar', marker: {{ color: palette[0] || item.primary_color }}, text: item.show_data_labels ? item.values.map(v => Number(v).toLocaleString()) : undefined, textposition: 'auto', textfont: {{ color: item.label_color, size: item.label_font_size }} }};
-                    let trace2 = {{ x: item.labels, y: item.values2, type: 'scatter', mode: item.show_data_labels ? 'lines+markers+text' : 'lines+markers', name: item.y2_col || 'Line', yaxis: 'y2', line: {{ color: palette[1] || '#ff0000' }}, text: item.show_data_labels ? item.values2.map(v => Number(v).toLocaleString()) : undefined, textposition: 'top center', textfont: {{ color: item.label_color, size: item.label_font_size }} }};
+                  if (item.chart_type === 'Dual Axis Combo') {{
+                    function getTraceType(typeStr, color, isSecondary) {{
+                        let base = {{ textposition: 'auto', textfont: {{ color: item.label_color, size: item.label_font_size }} }};
+                        if (typeStr === 'Bar') {{
+                            return {{ ...base, type: 'bar', marker: {{ color: color }} }};
+                        }} else if (typeStr === 'Area') {{
+                            return {{ ...base, type: 'scatter', fill: 'tozeroy', line: {{ color: color }}, mode: item.show_data_labels ? 'lines+markers+text' : 'lines+markers', textposition: 'top center' }};
+                        }} else {{
+                            return {{ ...base, type: 'scatter', line: {{ color: color }}, mode: item.show_data_labels ? 'lines+markers+text' : 'lines+markers', textposition: 'top center' }};
+                        }}
+                    }}
+
+                    let trace1 = getTraceType(item.primary_type, palette[0] || item.primary_color, false);
+                    trace1.x = item.labels; trace1.y = item.values; trace1.name = item.y_col || 'Primary';
+                    if(item.show_data_labels) trace1.text = item.values.map(v => Number(v).toLocaleString());
+                    
+                    let trace2 = getTraceType(item.secondary_type, palette[1] || '#ff0000', true);
+                    trace2.x = item.labels; trace2.y = item.values2; trace2.name = item.y2_col || 'Secondary'; trace2.yaxis = 'y2';
+                    if(item.show_data_labels) trace2.text = item.values2.map(v => Number(v).toLocaleString());
+
                     traces.push(trace1); traces.push(trace2);
                     layout.yaxis2 = {{ overlaying: 'y', side: 'right', showgrid: false, automargin: true }};
+                    if (item.primary_type === 'Bar' && item.secondary_type === 'Bar') {{ layout.barmode = 'group'; }}
+                    
                   }} else {{
                     let isGrouped = (item.grouped_data && item.group_col !== "None");
                     let iterData = isGrouped ? item.grouped_data : {{ "Series": {{ labels: item.labels, values: item.values }} }};
@@ -1310,11 +1418,9 @@ with tab_dashboard:
                   if (plotDiv && plotDiv.style.display !== 'none') {{ Plotly.Plots.resize(plotDiv); }}
                   saveBrowserState();
                 }});
-                setTimeout(saveBrowserState, 100);
+                setTimeout(saveBrowserState, 200);
               </script>
             </body>
             </html>
             """
             components.html(gridstack_html, height=850, scrolling=True)
-
-            if st.query_params.get("reset_dashboard_ui") == "1": del st.query_params["reset_dashboard_ui"]
