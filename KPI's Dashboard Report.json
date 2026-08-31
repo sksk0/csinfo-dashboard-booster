@@ -1,0 +1,116 @@
+{
+    "theme": "Corporate Slate",
+    "tables": [
+        "Bill Sales Report FEB'2026.xlsx",
+        "Bill Sales Report JAN'2026.xlsx",
+        "Bill Sales Report JUL'2026.xlsx",
+        "Bill Sales Report JUN'2026.xlsx",
+        "Bill Sales Report MAR'2026.xlsx",
+        "Bill Sales Report MAY'2026.xlsx",
+        "Folder_Combined_Master",
+        "Rate Sheet Master.xlsx",
+        "Service Master.xlsx"
+    ],
+    "relationships": [
+        {
+            "left_table": "Folder_Combined_Master",
+            "left_key": "Item Description",
+            "right_table": "Service Master.xlsx",
+            "right_key": "Item Description"
+        },
+        {
+            "left_table": "Folder_Combined_Master",
+            "left_key": "Rate Plan",
+            "right_table": "Rate Sheet Master.xlsx",
+            "right_key": "Rate Plan"
+        }
+    ],
+    "dashboard_elements": [
+        {
+            "id": "kpi_1",
+            "type": "kpi",
+            "page": "Page 1",
+            "title": "Total Gross Amount",
+            "metric": "Gross Amount",
+            "agg": "Sum",
+            "x": 0,
+            "y": 0,
+            "w": 4,
+            "h": 2,
+            "view_mode": "chart"
+        },
+        {
+            "id": "ab55d3cb",
+            "page": "Page 1",
+            "type": "kpi",
+            "title": "Discount",
+            "metric": "Discount Amt",
+            "agg": "Sum",
+            "x": 0,
+            "y": 0,
+            "w": 4,
+            "h": 2,
+            "view_mode": "chart"
+        },
+        {
+            "id": "fcf4412d",
+            "page": "Page 1",
+            "type": "kpi",
+            "title": "Total Revenue",
+            "metric": "Net Amt w/o Taxes",
+            "agg": "Sum",
+            "x": 0,
+            "y": 0,
+            "w": 4,
+            "h": 2,
+            "view_mode": "chart"
+        },
+        {
+            "id": "186d36ed",
+            "page": "Page 1",
+            "type": "kpi",
+            "title": "Total Patient",
+            "metric": "MR No.",
+            "agg": "Distinct Count",
+            "x": 0,
+            "y": 0,
+            "w": 4,
+            "h": 2,
+            "view_mode": "chart"
+        },
+        {
+            "id": "115749e6",
+            "page": "Page 1",
+            "type": "chart",
+            "chart_type": "Vertical Bar",
+            "x_col": "Patient Category",
+            "y_col": "Gross Amount",
+            "y2_col": null,
+            "group_col": "Type of Scheme",
+            "title": "Plan-wise Revenue",
+            "x": 0,
+            "y": 0,
+            "w": 6,
+            "h": 6,
+            "top_n": 10,
+            "view_mode": "chart",
+            "show_data_labels": true,
+            "label_format": "Value",
+            "palette_choice": "Classic Excel",
+            "legend_pos": "Bottom",
+            "show_grid": true,
+            "sort_order": "Ascending (Low to High)",
+            "donut_hole": 55,
+            "label_font_size": 11,
+            "custom_color": "#4472C4",
+            "label_color": "#0f172a"
+        }
+    ],
+    "dashboard_slicers": [],
+    "dashboard_pages": [
+        "Page 1"
+    ],
+    "current_page": "Page 1",
+    "dashboard_ui_state_version": 3,
+    "project_name": "KPI's Dashboard Report"
+}
